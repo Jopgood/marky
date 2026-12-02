@@ -148,7 +148,31 @@ export function useSidebarTree({
 	const toggleFolder = (id: string) =>
 		setExpanded(id, !expandedFolders.has(id));
 
-	return { collapseFolder, expandFolder, rows, toggleFolder };
+	const replaceExpanded = (folders: Set<string>) =>
+		setExpandedState({ key: storageKey, folders });
+	const expandAll = () => replaceExpanded(collectFolderIds(tree));
+	const collapseAll = () => replaceExpanded(new Set());
+	const hasFolders = tree.folders.size > 0;
+	const anyExpanded = rows.some((row) => row.kind === "folder" && row.expanded);
+
+	return {
+		anyExpanded,
+		collapseAll,
+		collapseFolder,
+		expandAll,
+		expandFolder,
+		hasFolders,
+		rows,
+		toggleFolder,
+	};
+}
+
+function collectFolderIds(folder: FolderNode, ids = new Set<string>()) {
+	for (const child of folder.folders.values()) {
+		ids.add(child.id);
+		collectFolderIds(child, ids);
+	}
+	return ids;
 }
 
 function makeFolder(id: string, name: string): FolderNode {
