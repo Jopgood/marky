@@ -1,11 +1,11 @@
 ---
-enabled: true
+enabled: false
 triggers:
   - provider: linear
     event: issue_labeled
     filter:
       teams: [JOP]
-      projects: [Feanor]
+      projects: [Marky]
       labels: [factory]
 ---
 Use the Linear issue that triggered this run as the request:
