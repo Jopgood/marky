@@ -1,6 +1,6 @@
-// Linear intake for Marky Factory. A scheduled workflow runs this every few
+// Linear intake for Feanor. A scheduled workflow runs this every few
 // minutes. It finds Linear issues that match automations/linear-issues, takes
-// the `factory` label off (re-adding it starts a new run, like Warp), moves the
+// the `factory` label off (re-adding it starts a new run), moves the
 // issue to In Progress, finds or opens its GitHub tracking issue, and starts
 // the factory with a `linear-issue` repository_dispatch.
 //
@@ -10,7 +10,8 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MENTION, parseFrontmatter, readState } from "./run-stage.mjs";
+import { isMention, mentionConfig } from "./mention.mjs";
+import { parseFrontmatter, readState } from "./run-stage.mjs";
 
 const FACTORY_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = process.env.GITHUB_REPOSITORY;
@@ -20,7 +21,10 @@ export async function linear(query, variables = {}) {
 		method: "POST",
 		headers: {
 			"Content-Type": "application/json",
-			Authorization: process.env.LINEAR_API_KEY,
+			// An app token (agent mode) is a bearer token; a personal key is sent bare.
+			Authorization: process.env.LINEAR_APP_TOKEN
+				? `Bearer ${process.env.LINEAR_APP_TOKEN}`
+				: process.env.LINEAR_API_KEY,
 		},
 		body: JSON.stringify({ query, variables }),
 	});
@@ -33,6 +37,72 @@ export const linearComment = (issueId, body, parentId) =>
 	linear("mutation($i:CommentCreateInput!){commentCreate(input:$i){success}}", {
 		i: { issueId, body, ...(parentId && { parentId }) },
 	});
+
+/** Posts an agent activity `{type, body}` to a Linear agent session. */
+export const linearActivity = (agentSessionId, { type, body }) =>
+	linear("mutation($i:AgentActivityCreateInput!){agentActivityCreate(input:$i){success}}", {
+		i: { agentSessionId, content: { type, body } },
+	});
+
+/**
+ * The description of one delivery step's sub-issue. It carries what the step's
+ * own factory run needs: that the spec is approved, where it is, and which
+ * step to build, so triage sends it straight to implement.
+ */
+export function stepIssueDescription(parent, step, index, total, spec) {
+	return [
+		`Step ${index + 1} of ${total} of ${parent.identifier} (${parent.url}).`,
+		"",
+		`The spec is approved${spec ? `: \`${spec}\`` : ""}. Implement only this step, in its own pull request. It needs no new spec.`,
+		"",
+		step.description?.trim() || "",
+	]
+		.join("\n")
+		.trim();
+}
+
+/**
+ * Creates one sub-issue per delivery step under the parent, each blocked by
+ * the one before, and returns them in order. This only ever creates children
+ * of the issue being worked on: it never edits or deletes an issue, and it
+ * adds no `factory` label, so the requester starts each step.
+ */
+export async function createStepIssues(parentId, steps, spec) {
+	const { issue: parent } = await linear(
+		"query($id:String!){issue(id:$id){id identifier url team{id} project{id}}}",
+		{ id: parentId },
+	);
+	const created = [];
+	for (const [i, step] of steps.entries()) {
+		const { issueCreate } = await linear(
+			"mutation($i:IssueCreateInput!){issueCreate(input:$i){issue{id identifier url}}}",
+			{
+				i: {
+					teamId: parent.team.id,
+					...(parent.project && { projectId: parent.project.id }),
+					parentId: parent.id,
+					title: step.title,
+					description: stepIssueDescription(parent, step, i, steps.length, spec),
+				},
+			},
+		);
+		const issue = issueCreate.issue;
+		const before = created.at(-1);
+		if (before) {
+			await linear(
+				"mutation($i:IssueRelationCreateInput!){issueRelationCreate(input:$i){success}}",
+				{ i: { issueId: before.id, relatedIssueId: issue.id, type: "blocks" } },
+			);
+		}
+		created.push(issue);
+	}
+	return created.map(({ identifier, url }, i) => ({
+		step: i + 1,
+		title: steps[i].title,
+		identifier,
+		url,
+	}));
+}
 
 /** GitHub issue number from a Linear issue's attachments, if one links here. */
 export function trackingIssue(attachments, repoName) {
@@ -68,7 +138,7 @@ const ISSUES = `query($team:String!,$project:String!,$label:String!){
 // it waits, or an @factory mention. Only forwarded ones get this reaction (the
 // next poll skips them), so a 👀 means a reply is coming.
 const SEEN = "👀";
-const FACTORY_PREFIX = /^(\*\*Marky Factory|Marky Factory picked)/;
+const FACTORY_PREFIX = /^(\*\*Feanor|Feanor picked)/;
 
 const ACTIVE = `query($team:String!,$project:String!){
   issues(first:50, filter:{
@@ -92,13 +162,13 @@ export function newReplies(comments, waiting) {
 		a.createdAt.localeCompare(b.createdAt),
 	);
 	const pickup = sorted.findLastIndex((c) =>
-		c.body.startsWith("Marky Factory picked"),
+		c.body.startsWith("Feanor picked"),
 	);
 	if (pickup < 0) return [];
 	const asked = sorted.findLastIndex((c) => FACTORY_PREFIX.test(c.body));
 	return sorted.slice(pickup + 1).filter(
 		(c, i) =>
-			(MENTION.test(c.body) || (waiting && pickup + 1 + i > asked)) &&
+			(isMention(c.body, mentionConfig()) || (waiting && pickup + 1 + i > asked)) &&
 			c.user &&
 			!c.user.guest &&
 			!FACTORY_PREFIX.test(c.body) &&
@@ -149,6 +219,38 @@ async function forwardReplies(team, project) {
 	}
 }
 
+// Linear issues finished in the last day. Closing their tracking issues here
+// covers a parent issue, whose work merges through its steps' pull requests,
+// and any pull request that left out "Closes #N".
+const FINISHED = `query($team:String!,$project:String!){
+  issues(first:50, filter:{
+    team:{key:{eq:$team}}, project:{name:{eq:$project}},
+    state:{type:{in:["completed","canceled"]}}, updatedAt:{gt:"-P1D"}
+  }){ nodes{ identifier state{ type } attachments{ nodes{ url } } } }
+}`;
+
+/** The tracking issues of finished Linear issues, with GitHub's close reason. */
+export function finishedTracking(issues, repoName) {
+	return issues.flatMap((l) => {
+		const number = trackingIssue(l.attachments.nodes, repoName);
+		if (!number) return [];
+		const reason = l.state.type === "canceled" ? "not_planned" : "completed";
+		return [{ number, identifier: l.identifier, reason }];
+	});
+}
+
+async function closeFinished(team, project) {
+	const { issues } = await linear(FINISHED, { team, project });
+	for (const t of finishedTracking(issues.nodes, repo)) {
+		const issue = `repos/${repo}/issues/${t.number}`;
+		if (JSON.parse(gh(["api", issue])).state !== "open") continue;
+		const done = t.reason === "completed" ? "done" : "canceled";
+		gh(["api", "-X", "POST", `${issue}/comments`, "-f", `body=${t.identifier} is ${done} in Linear, so Feanor closed this tracking issue.`]);
+		gh(["api", "-X", "PATCH", issue, "-f", "state=closed", "-f", `state_reason=${t.reason}`]);
+		console.log(`${t.identifier} ${done} → closed #${t.number}`);
+	}
+}
+
 export async function main() {
 	const { meta } = parseFrontmatter(
 		readFileSync(
@@ -165,6 +267,8 @@ export async function main() {
 			}
 	for (const team of teams)
 		for (const project of projects) await forwardReplies(team, project);
+	for (const team of teams)
+		for (const project of projects) await closeFinished(team, project);
 }
 
 async function pickUp(l, label) {
@@ -181,13 +285,16 @@ async function pickUp(l, label) {
 				"--body-file",
 				"-",
 			],
-			`Tracking issue for Linear [${l.identifier}](${l.url}), opened by Marky Factory.\n\n${l.description ?? ""}`,
+			`Tracking issue for Linear [${l.identifier}](${l.url}), opened by Feanor.\n\n${l.description ?? ""}`,
 		);
 		number = Number(url.split("/").at(-1));
 		await linear(
 			"mutation($i:AttachmentCreateInput!){attachmentCreate(input:$i){success}}",
 			{ i: { issueId: l.id, url, title: `GitHub #${number}` } },
 		);
+	} else {
+		// A finished issue picked up again: its tracking issue may be closed.
+		gh(["api", "-X", "PATCH", `repos/${repo}/issues/${number}`, "-f", "state=open"]);
 	}
 	const ghUrl = `https://github.com/${repo}/issues/${number}`;
 	const started = l.team.states.nodes.sort(
@@ -206,7 +313,7 @@ async function pickUp(l, label) {
 	);
 	await linearComment(
 		l.id,
-		`Marky Factory picked this up. Updates post here (tracking: [GitHub #${number}](${ghUrl})). Reply here when the factory asks a question.`,
+		`Feanor picked this up. Updates post here (tracking: [GitHub #${number}](${ghUrl})). Reply here when the factory asks a question.`,
 	);
 	gh(
 		["api", "-X", "POST", `repos/${repo}/dispatches`, "--input", "-"],

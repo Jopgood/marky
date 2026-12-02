@@ -1,9 +1,10 @@
 ---
+enabled: true
 triggers:
   - provider: github
     event: issue_labeled
     filter:
-      repos: [Jopgood/marky]
+      repos: [Jopgood/feanor]
       labels: [factory]
       skip_bots: self
 ---

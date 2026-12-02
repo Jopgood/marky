@@ -1,4 +1,4 @@
-# Marky Factory: the always-on trigger layer (our stand-in for Warp Factories).
+# Feanor: the always-on trigger layer.
 # Each event runs .factory/runner/run-stage.mjs, which walks the blueprint in
 # .factory/factory.yaml with headless Claude Code workers.
 name: factory
@@ -9,20 +9,38 @@ on:
   issue_comment:
     types: [created]
   repository_dispatch:
-    types: [error-monitor, linear-issue, linear-comment, linear-poll]
+    types:
+      - error-monitor
+      - linear-issue
+      - linear-comment
+      - linear-agent
+      - linear-poll
+      - console-reply
+      - console-approve
+      - console-retry
+      - console-stop
   # Linear intake: the relay (.factory/relay) sends linear-poll on each Linear
-  # webhook; the cron is a backstop for dropped webhooks.
+  # webhook; the cron is a backstop for dropped webhooks. Off :00 and :30,
+  # where GitHub delays or drops scheduled runs under load.
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "7,37 * * * *"
   workflow_dispatch:
 
+# Shows in the console's Runs table; the stage is only known to the runner.
+run-name: factory #${{ github.event.issue.number || github.event.client_payload.issue || '-' }} ${{ github.event.action || github.event_name }}
+
 # One task per issue at a time; queued events run after the current one.
+# console-stop gets its own group so it doesn't queue behind the run it stops.
 concurrency:
-  group: factory-${{ github.event.issue.number || github.event.client_payload.issue || github.run_id }}
+  group: ${{ github.event.action == 'console-stop' && format('factory-stop-{0}', github.run_id) || format('factory-{0}', github.event.issue.number || github.event.client_payload.issue || github.run_id) }}
   cancel-in-progress: false
 
 permissions:
+  # actions: write lets workers start CI on their branches (gh workflow run).
+  actions: write
   contents: write
+  # id-token: write lets the runner report to the Feanor control plane with an OIDC token.
+  id-token: write
   issues: write
   pull-requests: write
 
@@ -38,15 +56,39 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: .factory
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@v6
         with:
-          node-version-file: .nvmrc
+          version: 10.34.9
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
       - run: |
-          npm install --prefix .factory/runner --no-package-lock --silent
+          pnpm install --dir .factory/runner --no-lockfile --silent
           node .factory/runner/linear-intake.mjs
+
+  # Writes `stopped` into the task state; the console cancels the Actions run itself.
+  stop:
+    if: github.event_name == 'repository_dispatch' && github.event.action == 'console-stop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.FACTORY_GH_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .factory
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.34.9
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: |
+          pnpm install --dir .factory/runner --no-lockfile --silent
+          node .factory/runner/run-stage.mjs
 
   run:
     # Cheap pre-filter; the runner re-checks everything.
@@ -55,35 +97,47 @@ jobs:
       (github.event_name == 'issue_comment' &&
         github.event.comment.user.type != 'Bot' &&
         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
-      (github.event_name == 'repository_dispatch' && github.event.action != 'linear-poll')
+      (github.event_name == 'repository_dispatch' &&
+        github.event.action != 'linear-poll' && github.event.action != 'console-stop')
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      GH_TOKEN: ${{ secrets.FACTORY_GH_TOKEN || github.token }}
+      # API calls (comments, PRs) stay on the bot token, so the factory never
+      # mistakes its own comments for a person's. FACTORY_GH_TOKEN is only for
+      # git pushes, below: it can push workflow files and starts CI normally.
+      GH_TOKEN: ${{ github.token }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+      # Self-hosted agent: posts stage messages to the agent session as activities.
+      LINEAR_APP_TOKEN: ${{ secrets.LINEAR_APP_TOKEN }}
+      # Hosted mode: set this repository variable to the control plane's URL.
+      FEANOR_RELAY_URL: ${{ vars.FEANOR_RELAY_URL }}
       FACTORY_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           token: ${{ secrets.FACTORY_GH_TOKEN || github.token }}
 
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@v6
         with:
-          node-version-file: .nvmrc
-          cache: pnpm
+          version: 10.34.9
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
 
       - name: Install
         run: |
-          pnpm install --frozen-lockfile
-          npm install --prefix .factory/runner --no-package-lock --silent
+          # The project's own dependencies, so workers can build and test.
+          if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; fi
+          pnpm install --dir .factory/runner --no-lockfile --silent
           npm install -g @anthropic-ai/claude-code
-          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends xvfb ffmpeg >/dev/null
-          git config user.name "marky-factory[bot]"
-          git config user.email "marky-factory@users.noreply.github.com"
+          # GitHub credits commits by email. This is the Actions bot's own
+          # address; feanor@users.noreply.github.com would credit a real
+          # user called "feanor".
+          git config user.name "feanor[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Run factory
         env:
@@ -92,7 +146,7 @@ jobs:
 
       - name: Upload run artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: factory-run-${{ github.run_id }}
           path: ${{ runner.temp }}/factory-artifacts
