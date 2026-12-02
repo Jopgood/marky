@@ -18,6 +18,7 @@ import chokidar, { type FSWatcher } from "chokidar";
 import {
 	app,
 	BrowserWindow,
+	clipboard,
 	dialog,
 	ipcMain,
 	Menu,
@@ -53,6 +54,7 @@ import {
 import type { ThemePreference } from "../src/theme";
 import { DeleteUndo } from "./deleteUndo";
 import { setupErrorReporting } from "./errorReporting";
+import { imageSourceFromUrl } from "./imageSource";
 import { readNotePreviews } from "./notePreviews";
 import { setupTerminalIpc } from "./terminal";
 import {
@@ -812,12 +814,40 @@ function buildTextContextMenu(
 					},
 		);
 
-	return Menu.buildFromTemplate([...spellingItems, ...editItems]);
+	const imageItems: Electron.MenuItemConstructorOptions[] = [];
+	if (params.mediaType === "image") {
+		const source = imageSourceFromUrl(params.srcURL);
+		imageItems.push({
+			label: "Copy Image",
+			click: () => webContents.copyImageAt(params.x, params.y),
+		});
+		if (source?.kind === "file") {
+			imageItems.push({
+				label: "Copy Image Path",
+				click: () => clipboard.writeText(source.path),
+			});
+		} else if (source?.kind === "remote") {
+			imageItems.push({
+				label: "Copy Image Address",
+				click: () => clipboard.writeText(source.url),
+			});
+		}
+	}
+
+	if (imageItems.length > 0 && !params.isEditable) {
+		return Menu.buildFromTemplate(imageItems);
+	}
+	return Menu.buildFromTemplate([
+		...imageItems,
+		...(imageItems.length > 0 ? [{ type: "separator" as const }] : []),
+		...spellingItems,
+		...editItems,
+	]);
 }
 
 function registerTextContextMenu(window: BrowserWindow) {
 	window.webContents.on("context-menu", (_event, params) => {
-		if (!params.isEditable) return;
+		if (!params.isEditable && params.mediaType !== "image") return;
 		buildTextContextMenu(window.webContents, params).popup({
 			window,
 			// macOS needs the originating frame to attach Writing Tools and text services.
