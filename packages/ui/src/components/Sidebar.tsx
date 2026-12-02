@@ -1941,7 +1941,7 @@ export function SidebarFrame({
 			ref={asideRef}
 			data-sidebar-root
 			className={cn(
-				"relative flex shrink-0 flex-col overflow-visible border-e border-sidebar-border bg-sidebar",
+				"relative -mt-px flex shrink-0 flex-col overflow-visible border-e border-sidebar-border bg-sidebar pt-px",
 				isResizing && "select-none",
 			)}
 			style={
