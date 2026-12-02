@@ -234,6 +234,23 @@ describe("useSidebarTree", () => {
 		expect(folderRow(harness.current.rows, "alpha/beta/").expanded).toBe(false);
 	});
 
+	it("expands and collapses every folder at once", () => {
+		const harness = renderTree({ files: nestedFiles, highlightPath: null });
+
+		act(() => harness.current.expandAll());
+		expect(filePaths(harness.current.rows)).toContain(
+			"/workspace/alpha/beta/one.md",
+		);
+		expect(harness.current.anyExpanded).toBe(true);
+
+		act(() => harness.current.collapseAll());
+		expect(filePaths(harness.current.rows)).not.toContain(
+			"/workspace/alpha/beta/one.md",
+		);
+		expect(harness.current.anyExpanded).toBe(false);
+		expect(harness.current.hasFolders).toBe(true);
+	});
+
 	it("auto-expands the ancestor chain when highlightPath changes", () => {
 		const harness = renderTree({
 			files: nestedFiles,

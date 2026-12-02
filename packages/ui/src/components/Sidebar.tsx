@@ -35,6 +35,7 @@ import MingcuteCopy2Line from "~icons/mingcute/copy-2-line";
 import MingcuteDeleteLine from "~icons/mingcute/delete-line";
 import MingcuteEditLine from "~icons/mingcute/edit-line";
 import MingcuteExternalLinkLine from "~icons/mingcute/external-link-line";
+import MingcuteFoldVerticalLine from "~icons/mingcute/fold-vertical-line";
 import MingcuteFolderOpenLine from "~icons/mingcute/folder-open-line";
 import MingcuteMore2Line from "~icons/mingcute/more-2-line";
 import MingcuteNewFolderLine from "~icons/mingcute/new-folder-line";
@@ -42,6 +43,7 @@ import MingcutePinFill from "~icons/mingcute/pin-fill";
 import MingcutePinLine from "~icons/mingcute/pin-line";
 import MingcuteRightLine from "~icons/mingcute/right-line";
 import MingcuteSortDescendingLine from "~icons/mingcute/sort-descending-line";
+import MingcuteUnfoldVerticalLine from "~icons/mingcute/unfold-vertical-line";
 import { useResizeSeparator } from "../hooks/useResizeSeparator";
 import { isEditableEventTarget } from "../lib/dom";
 import {
@@ -519,7 +521,16 @@ export function Sidebar({
 	const list = children ? "children" : "tree";
 	const uncompactFolderId =
 		deleteOnCancel?.kind === "folder" ? deleteOnCancel.path : null;
-	const { collapseFolder, expandFolder, rows, toggleFolder } = useSidebarTree({
+	const {
+		anyExpanded,
+		collapseAll,
+		collapseFolder,
+		expandAll,
+		expandFolder,
+		hasFolders,
+		rows,
+		toggleFolder,
+	} = useSidebarTree({
 		files,
 		folders,
 		getDisplayPath,
@@ -1386,6 +1397,21 @@ export function Sidebar({
 									onClick={() => void createFolder(null)}
 								>
 									<MingcuteNewFolderLine className="size-3.5" />
+								</Button>
+							)}
+							{hasFolders && (
+								<Button
+									variant="ghost"
+									size="icon-xs"
+									aria-label={anyExpanded ? "Collapse all" : "Expand all"}
+									title={anyExpanded ? "Collapse all" : "Expand all"}
+									onClick={anyExpanded ? collapseAll : expandAll}
+								>
+									{anyExpanded ? (
+										<MingcuteFoldVerticalLine className="size-3.5" />
+									) : (
+										<MingcuteUnfoldVerticalLine className="size-3.5" />
+									)}
 								</Button>
 							)}
 							<Select.Root
