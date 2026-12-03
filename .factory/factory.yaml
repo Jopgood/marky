@@ -1,6 +1,6 @@
 schemaVersion: v1alpha2
-name: Marky Factory
-alias: marky-factory
+name: Feanor
+alias: feanor
 repositories:
   - owner: jopgood
     name: marky
