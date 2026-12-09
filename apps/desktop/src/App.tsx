@@ -30,6 +30,7 @@ import {
 	recordRecentCommand,
 } from "./commands/recentCommands";
 import { buildAppCommands } from "./commands/useAppCommands";
+import { ContentCorner } from "./components/ContentCorner";
 import { DocumentErrorBoundary } from "./components/DocumentErrorBoundary";
 import { FileInfoBar } from "./components/FileInfoBar";
 import { HtmlAppEmptyState } from "./components/HtmlAppEmptyState";
@@ -673,6 +674,7 @@ function App() {
 				onNewTab={hasWorkspace ? () => openSearch("new-tab") : undefined}
 			/>
 			<div className="relative -mt-px flex min-h-0 flex-1 overflow-hidden pt-px">
+				<ContentCorner />
 				{/* Compact sidebar stays mounted while closed so it can slide out. */}
 				<div
 					data-sidebar-overlay
